@@ -1,7 +1,8 @@
 """ORB Desk - shared logic for the one-page opening-range-breakout view.
 
 Standard library only. Used by both app.py (Streamlit) and build_page.py (GitHub Pages).
-Data: Yahoo Finance chart JSON and Yahoo Finance RSS headlines (free, delayed, no key).
+Data: Schwab 5-minute bars when SCHWAB_* secrets are set (schwab_data.py), else Yahoo Finance chart JSON;
+Yahoo Finance RSS headlines (free, no key).
 Long side only. This page displays a plan; it never places an order.
 """
 import bisect
@@ -20,6 +21,7 @@ from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 import quant as q
+import schwab_data as sd
 
 e_ = html.escape
 
@@ -97,10 +99,45 @@ def parse_chart(raw):
     return meta, bars
 
 
-def fetch_bars(ticker):
+def fetch_bars_yahoo(ticker):
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
            + urllib.parse.quote(ticker) + "?interval=5m&range=5d&includePrePost=true")
     return parse_chart(_get(url))
+
+
+def parse_schwab(data, ticker):
+    """Schwab CandleList -> (meta, bars) in the same shape parse_chart gives for Yahoo."""
+    bars, pre, post = [], [], []
+    for k in data.get("candles", []):
+        t = dt.datetime.fromtimestamp(k["datetime"] / 1000, NY)
+        bar = {"t": t, "o": k["open"], "h": k["high"], "l": k["low"], "c": k["close"], "v": k.get("volume") or 0}
+        if dt.time(4, 0) <= t.time() < dt.time(9, 30):
+            pre.append(bar)
+        elif dt.time(9, 30) <= t.time() < dt.time(16, 0):
+            bars.append(bar)
+        elif dt.time(16, 0) <= t.time() < dt.time(20, 0):
+            post.append(bar)
+    meta = {"shortName": ticker, "pre_bars": pre, "post_bars": post, "dataSource": "Schwab"}
+    if data.get("previousClose"):
+        meta["previousClose"] = data["previousClose"]
+    return meta, bars
+
+
+DATA_SOURCE = {"last": "Yahoo"}
+
+
+def fetch_bars(ticker):
+    """Schwab 5-minute bars when the Schwab secrets are set, otherwise (or on any Schwab error) Yahoo."""
+    if sd.enabled():
+        try:
+            meta, bars = parse_schwab(sd.price_history(ticker, minutes=5, days=5, extended=True), ticker)
+            if bars:
+                DATA_SOURCE["last"] = "Schwab"
+                return meta, bars
+        except Exception:
+            pass
+    DATA_SOURCE["last"] = "Yahoo (Schwab off)" if sd.enabled() else "Yahoo"
+    return fetch_bars_yahoo(ticker)
 
 
 def fetch_news(ticker, limit=6):
@@ -1318,7 +1355,7 @@ def render(state, nav=False, auto_page=False):
  <div class="p"><h2>RISK</h2><table>{risk}</table>{verdict}
   <div class="b dim" style="text-align:center">nothing sends from this page</div></div>
 </div>
-<div class="bar foot"><span><span class="am">DATA</span> Yahoo Finance 5-minute bars as {bar_minutes(cfg)}-minute candles, and headlines, delayed ·
+<div class="bar foot"><span><span class="am">DATA</span> {e(DATA_SOURCE["last"])} 5-minute bars as {bar_minutes(cfg)}-minute candles; headlines from Yahoo Finance ·
  budget {_money(cfg["budget"])} · max loss {cfg["max_loss_pct"]}% · target {cfg["target_r_multiple"]}R ·
  entries until {cfg["entry_cutoff"]} · flat by {cfg["flat_by"]} ET</span>
  <span class="dim">Long side only. A display of a rule, not advice.</span></div>

@@ -15,8 +15,10 @@ def _load_keys():
     try:
         flat = {}
         for k, v in dict(st.secrets).items():
+            if str(k).upper().startswith("SCHWAB"):
+                continue                                     # Schwab secrets are read by schwab_data.py
             if hasattr(v, "items"):
-                flat.update({str(k2): str(v2) for k2, v2 in v.items()})
+                flat.update({str(k2): str(v2) for k2, v2 in v.items() if not str(k2).upper().startswith("SCHWAB")})
             else:
                 flat[str(k)] = str(v)
     except Exception:
@@ -42,7 +44,13 @@ with st.sidebar:
     replay = st.checkbox("Replay a past session")
     replay_date = st.date_input("Session date", dt.datetime.now(desk.NY).date()) if replay else None
     replay_time = st.time_input("As of (New York time)", dt.time(16, 0)) if replay else None
-    st.caption("Yahoo data is delayed. This page shows a plan and never places an order.")
+    if desk.sd.enabled():
+        st.caption("Data: Schwab (real-time). This page shows a plan and never places an order.")
+        if desk.sd.last_error():
+            st.warning(desk.sd.last_error() + " Falling back to Yahoo.")
+    else:
+        st.caption("Data: Yahoo (delayed). Add SCHWAB_APP_KEY, SCHWAB_APP_SECRET and SCHWAB_REFRESH_TOKEN "
+                   "to Secrets for Schwab data. This page shows a plan and never places an order.")
     if KEY_STATE != "ok":
         st.warning(f"Option ideas are off: {KEY_STATE}. Add your Alpaca paper key and secret under "
                    "Manage app > Settings > Secrets.")
